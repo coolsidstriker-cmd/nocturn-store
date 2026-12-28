@@ -11,7 +11,7 @@ import {
 } from "./types";
 import { MOCK_PRODUCTS } from "./mock-products";
 
-const API = "https://printify.com";
+const API = "https://api.printify.com";
 const PAGE_SIZE = 50;
 const MAX_PAGES = 10;
 
