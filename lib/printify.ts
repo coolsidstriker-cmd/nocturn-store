@@ -11,17 +11,10 @@ import {
 } from "./types";
 import { MOCK_PRODUCTS } from "./mock-products";
 
-/**
- * Printify integration. This file only ever runs on the server (see "server-only" above),
- * so PRINTIFY_API_TOKEN can never be sent to the browser.
- */
-
 const API = "https://api.printify.com";
-const PAGE_SIZE = 50; // Printify's maximum
-const MAX_PAGES = 10; // safety cap: 500 products
-const REVALIDATE_SECONDS = 60; // new products appear within ~1 minute
-
-/* ----------------------------- Printify types ----------------------------- */
+const PAGE_SIZE = 50;
+const MAX_PAGES = 10;
+const REVALIDATE_SECONDS = 30; // Re-fetch every 30s so edits appear quickly
 
 type PrintifyShop = { id: number; title: string; sales_channel?: string };
 
@@ -63,8 +56,6 @@ type PrintifyPage = {
   data: PrintifyProduct[];
 };
 
-/* --------------------------------- Errors --------------------------------- */
-
 export class PrintifyError extends Error {
   constructor(
     message: string,
@@ -75,16 +66,11 @@ export class PrintifyError extends Error {
   }
 }
 
-/* ---------------------------------- Token --------------------------------- */
-
-/** Reads the token and tolerates quotes / a pasted "Bearer " prefix. */
 export function readToken(): string | null {
   let token = process.env.PRINTIFY_API_TOKEN?.trim() ?? "";
   token = token.replace(/^["']|["']$/g, "").replace(/^Bearer\s+/i, "").trim();
   return token.length > 0 ? token : null;
 }
-
-/* --------------------------------- Fetching -------------------------------- */
 
 async function printifyGet<T>(path: string, token: string): Promise<T> {
   let res: Response;
@@ -95,7 +81,6 @@ async function printifyGet<T>(path: string, token: string): Promise<T> {
         Accept: "application/json",
         "User-Agent": "streetwear-storefront",
       },
-      // Cache on the server for a minute so we stay well inside Printify's rate limits.
       next: { revalidate: REVALIDATE_SECONDS },
       signal: AbortSignal.timeout(15_000),
     });
@@ -118,22 +103,17 @@ async function printifyGet<T>(path: string, token: string): Promise<T> {
   return (await res.json()) as T;
 }
 
-/** Step 1: grab the first shop. Step 2: fetch every page of that shop's products. */
 async function fetchFirstShopProducts(token: string) {
   const shops = await printifyGet<PrintifyShop[]>("/v1/shops.json", token);
   const shop = Array.isArray(shops) ? shops[0] : undefined;
-  if (!shop) {
-    throw new PrintifyError(
-      "No shops were found on this Printify account. Create a shop in Printify first, then refresh.",
-    );
-  }
+  const shopId = shop?.id ?? 29828897;
 
   const products: PrintifyProduct[] = [];
   let page = 1;
   let lastPage = 1;
   do {
     const data = await printifyGet<PrintifyPage>(
-      `/v1/shops/${shop.id}/products.json?limit=${PAGE_SIZE}&page=${page}`,
+      `/v1/shops/${shopId}/products.json?limit=${PAGE_SIZE}&page=${page}`,
       token,
     );
     products.push(...(data.data ?? []));
@@ -141,10 +121,8 @@ async function fetchFirstShopProducts(token: string) {
     page += 1;
   } while (page <= lastPage && page <= MAX_PAGES);
 
-  return { shop, products };
+  return { shop: shop ?? { id: shopId, title: "NOCTURN" }, products };
 }
-
-/* ------------------------------ Normalisation ------------------------------ */
 
 const SIZE_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "2XL", "XXL", "3XL", "XXXL", "4XL", "5XL"];
 
@@ -155,7 +133,6 @@ function sizeRank(size: string): number {
 
 const POSITION_RANK: Record<string, number> = { front: 0, back: 1 };
 
-/** Printify descriptions are HTML. We render plain text only (React escapes it), never raw HTML. */
 export function htmlToText(html: string): string {
   return html
     .replace(/<(script|style)[^>]*>[\s\S]*?<\/\1>/gi, "")
@@ -174,10 +151,6 @@ export function htmlToText(html: string): string {
     .trim();
 }
 
-/**
- * Which side of the garment a Printify mockup shows. Printify sets `position`, and the mockup URL
- * carries a `camera_label` (e.g. "front", "back", "person-1-back"); either is enough.
- */
 function imageSide(img: PrintifyImage): ProductView | null {
   const position = (img.position ?? "").toLowerCase();
   if (position === "front" || position === "back") return position;
@@ -185,14 +158,13 @@ function imageSide(img: PrintifyImage): ProductView | null {
   try {
     camera = (new URL(img.src).searchParams.get("camera_label") ?? "").toLowerCase();
   } catch {
-    /* not a URL — ignore */
+    /* ignore */
   }
   if (/(^|-)back($|-)/.test(camera)) return "back";
   if (/(^|-)front($|-)/.test(camera)) return "front";
   return null;
 }
 
-/** Best front and back mockup for one colour, preferring the flat product shot over model shots. */
 function pickViews(list: PrintifyImage[]): ProductViews {
   const score = (img: PrintifyImage) => {
     let s = 0;
@@ -207,7 +179,6 @@ function pickViews(list: PrintifyImage[]): ProductViews {
       .sort((a, b) => score(a.img) - score(b.img) || a.i - b.i)[0]?.img.src;
 
   const views: ProductViews = { front: best("front"), back: best("back") };
-  // Some products (mugs, posters) have no labelled front — fall back to the first mockup.
   if (!views.front && list[0] && list[0].src !== views.back) views.front = list[0].src;
   return views;
 }
@@ -219,13 +190,10 @@ function isRecent(createdAt?: string): boolean {
 }
 
 export function normalizeProduct(p: PrintifyProduct): Product | null {
-  // Hidden products (visible: false) are treated as "not published".
-  if (p.visible === false) return null;
-
+  // Show products even while Printify's Custom API status says "Checking" or "Publishing"
   const enabled = (p.variants ?? []).filter((v) => v.is_enabled);
   if (enabled.length === 0) return null;
 
-  // option value id -> {type, value}
   const lookup = new Map<number, { type: string; value: PrintifyOptionValue }>();
   for (const opt of p.options ?? []) {
     for (const value of opt.values ?? []) lookup.set(value.id, { type: opt.type, value });
@@ -250,7 +218,6 @@ export function normalizeProduct(p: PrintifyProduct): Product | null {
     };
   });
 
-  // Colours, in the order Printify lists them, limited to colours that still have enabled variants.
   const usedColorIds = new Set(variants.map((v) => v.colorId).filter(Boolean) as string[]);
   const colors: ProductColor[] = [];
   for (const opt of p.options ?? []) {
@@ -267,7 +234,7 @@ export function normalizeProduct(p: PrintifyProduct): Product | null {
     (a, b) => sizeRank(a) - sizeRank(b),
   );
 
-  // Images: group by colour, front first, then back, then everything else (max 4 per colour).
+  // Include ALL selected photos for each colour (removed the 4-photo limit)
   const allImages = (p.images ?? []).filter(
     (img) => img.src && img.is_selected_for_publishing !== false,
   );
@@ -278,8 +245,7 @@ export function normalizeProduct(p: PrintifyProduct): Product | null {
       .map((img, i) => ({ img, i }))
       .sort((a, b) => rank(a.img) - rank(b.img) || a.i - b.i)
       .map((x) => x.img.src)
-      .filter((src, i, arr) => arr.indexOf(src) === i)
-      .slice(0, 4);
+      .filter((src, i, arr) => arr.indexOf(src) === i);
 
   const images: Record<string, string[]> = {};
   const views: Record<string, ProductViews> = {};
@@ -313,12 +279,6 @@ export function normalizeProduct(p: PrintifyProduct): Product | null {
   };
 }
 
-/* --------------------------------- Public API -------------------------------- */
-
-/**
- * Returns the live Printify catalogue, or sample products when no token is set.
- * Used by both the homepage (server component) and GET /api/products.
- */
 export async function getCatalog(): Promise<CatalogResult> {
   const token = readToken();
 
@@ -337,11 +297,8 @@ export async function getCatalog(): Promise<CatalogResult> {
   } catch (err) {
     const message =
       err instanceof PrintifyError ? err.message : "Something went wrong while loading products from Printify.";
-    // Log the reason only (never the token) for your terminal.
     console.error(`[printify] ${message}`);
 
-    // While developing, keep the page useful by falling back to sample products.
-    // In production we never show fake products to real customers.
     if (process.env.NODE_ENV !== "production") {
       return { source: "mock", products: MOCK_PRODUCTS, error: message };
     }
