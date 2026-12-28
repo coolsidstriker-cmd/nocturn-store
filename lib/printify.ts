@@ -14,7 +14,6 @@ import { MOCK_PRODUCTS } from "./mock-products";
 const API = "https://printify.com";
 const PAGE_SIZE = 50;
 const MAX_PAGES = 10;
-const REVALIDATE_SECONDS = 30;
 
 const ALLOWED_SIZES = new Set(["XS", "S", "M", "L", "XL"]);
 
@@ -83,7 +82,7 @@ async function printifyGet<T>(path: string, token: string): Promise<T> {
         Accept: "application/json",
         "User-Agent": "streetwear-storefront",
       },
-      next: { revalidate: REVALIDATE_SECONDS },
+      cache: "no-store",
       signal: AbortSignal.timeout(15_000),
     });
   } catch {
