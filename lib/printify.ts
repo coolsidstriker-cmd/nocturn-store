@@ -11,10 +11,13 @@ import {
 } from "./types";
 import { MOCK_PRODUCTS } from "./mock-products";
 
-const API = "https://api.printify.com";
+const API = "https://printify.com";
 const PAGE_SIZE = 50;
 const MAX_PAGES = 10;
-const REVALIDATE_SECONDS = 30; // Re-fetch every 30s so edits appear quickly
+const REVALIDATE_SECONDS = 30;
+
+// Only allow these sizes on the storefront
+const ALLOWED_SIZES = new Set(["XS", "S", "M", "L", "XL"]);
 
 type PrintifyShop = { id: number; title: string; sales_channel?: string };
 
@@ -190,7 +193,6 @@ function isRecent(createdAt?: string): boolean {
 }
 
 export function normalizeProduct(p: PrintifyProduct): Product | null {
-  // Show products even while Printify's Custom API status says "Checking" or "Publishing"
   const enabled = (p.variants ?? []).filter((v) => v.is_enabled);
   if (enabled.length === 0) return null;
 
@@ -199,24 +201,28 @@ export function normalizeProduct(p: PrintifyProduct): Product | null {
     for (const value of opt.values ?? []) lookup.set(value.id, { type: opt.type, value });
   }
 
-  const variants: ProductVariant[] = enabled.map((v) => {
-    let size: string | undefined;
-    let colorId: string | undefined;
-    for (const id of v.options ?? []) {
-      const hit = lookup.get(id);
-      if (!hit) continue;
-      if (hit.type === "size") size = hit.value.title;
-      else if (hit.type === "color") colorId = String(hit.value.id);
-    }
-    return {
-      id: v.id,
-      title: v.title,
-      price: v.price,
-      size,
-      colorId,
-      available: v.is_available !== false,
-    };
-  });
+  const variants: ProductVariant[] = enabled
+    .map((v) => {
+      let size: string | undefined;
+      let colorId: string | undefined;
+      for (const id of v.options ?? []) {
+        const hit = lookup.get(id);
+        if (!hit) continue;
+        if (hit.type === "size") size = hit.value.title;
+        else if (hit.type === "color") colorId = String(hit.value.id);
+      }
+      return {
+        id: v.id,
+        title: v.title,
+        price: v.price,
+        size,
+        colorId,
+        available: v.is_available !== false,
+      };
+    })
+    .filter((v) => !v.size || ALLOWED_SIZES.has(v.size.toUpperCase()));
+
+  if (variants.length === 0) return null;
 
   const usedColorIds = new Set(variants.map((v) => v.colorId).filter(Boolean) as string[]);
   const colors: ProductColor[] = [];
@@ -234,7 +240,6 @@ export function normalizeProduct(p: PrintifyProduct): Product | null {
     (a, b) => sizeRank(a) - sizeRank(b),
   );
 
-  // Include ALL selected photos for each colour (removed the 4-photo limit)
   const allImages = (p.images ?? []).filter(
     (img) => img.src && img.is_selected_for_publishing !== false,
   );
