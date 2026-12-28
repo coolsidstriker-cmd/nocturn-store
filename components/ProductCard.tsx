@@ -188,5 +188,3 @@ export default function ProductCard({ product, index }: { product: Product; inde
     </article>
   );
 }
-
-    
